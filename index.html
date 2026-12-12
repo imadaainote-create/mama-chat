@@ -236,7 +236,11 @@ onAuthStateChanged(auth, (u) => {
 signInAnonymously(auth).catch(() => { $('start').textContent = '接続できませんでした。再読み込みしてください'; });
 
 // マッチング
-let waitTimer = null;
+// 待っている間は5秒ごとに「相手がいないか確認＋自分の待機札を更新」をくり返す。
+// 待機札は30秒更新がないと無効（画面を閉じた人とつながらないように）。
+let waitTimer = null, busy = false;
+const STALE = 30000;
+const alive = (c) => c && c.uid && c.uid !== state.uid && Date.now() - (c.at || 0) < STALE;
 async function startMatching(){
   if (!state.uid) return;
   store.set('nick', $('nick').value.trim());
@@ -245,49 +249,57 @@ async function startMatching(){
   show('wait');
   $('wait-sub').textContent = `${label(AGES, state.age)}・${state.guchi ? (state.role === 'listen' ? 'グチ聞き（聞く側）' : 'グチ聞き（話す側）') : label(THEMES, state.theme)}`;
   await set(ref(db, 'users/' + state.uid + '/room'), null);
-  const [myQ, targetQ] = queues();
-  const wref = ref(db, 'waiting/' + myQ);
-  let partner = null;
-  if (myQ === targetQ) {
-    const res = await runTransaction(wref, (cur) => {
-      partner = null;
-      if (fresh(cur) && !blocked.has(cur.uid)) { partner = cur; return null; }
-      if (fresh(cur)) return; // ブロック相手が待機中：今回は触らない
-      return { ...me(), at: Date.now() };
-    });
-    if (!res.committed) { waitTimer = setTimeout(startMatching, 3000); return; }
-  } else {
-    await runTransaction(ref(db, 'waiting/' + targetQ), (cur) => {
-      partner = null;
-      if (fresh(cur) && !blocked.has(cur.uid)) { partner = cur; return null; }
-      return;
-    });
-    if (!partner) {
-      const res = await runTransaction(wref, (cur) => (fresh(cur) ? undefined : { ...me(), at: Date.now() }));
-      if (!res.committed) { waitTimer = setTimeout(startMatching, 3000); return; }
-      // 同じ側の人が先に待っていたら、少し後にやり直す
-      if (!res.snapshot.val() || res.snapshot.val().uid !== state.uid) { waitTimer = setTimeout(startMatching, 3000); return; }
+  clearInterval(waitTimer);
+  waitTimer = setInterval(tryMatch, 5000);
+  tryMatch();
+}
+async function tryMatch(){
+  if (!state.waiting || busy) return;
+  busy = true;
+  try {
+    const [myQ, targetQ] = queues();
+    const myRef = ref(db, 'waiting/' + myQ);
+    let partner = null;
+    if (myQ === targetQ) {
+      await runTransaction(myRef, (cur) => {
+        partner = null;
+        if (alive(cur) && !blocked.has(cur.uid)) { partner = cur; return null; }
+        if (alive(cur)) return;
+        return { ...me(), at: Date.now() };
+      });
+    } else {
+      // まず自分の札を下げてから、反対側の人を探す（二重につながらないように）
+      await runTransaction(myRef, (cur) => (cur && cur.uid === state.uid) ? null : undefined);
+      await runTransaction(ref(db, 'waiting/' + targetQ), (cur) => {
+        partner = null;
+        if (alive(cur) && !blocked.has(cur.uid)) { partner = cur; return null; }
+        return;
+      });
+      if (!partner && state.waiting) {
+        await runTransaction(myRef, (cur) => (alive(cur) ? undefined : { ...me(), at: Date.now() }));
+      }
     }
-  }
-  if (partner) {
-    const roomRef = push(ref(db, 'rooms'));
-    const id = roomRef.key;
-    await set(roomRef, { members: { [state.uid]: me(), [partner.uid]: partner }, createdAt: serverTimestamp() });
-    await set(ref(db, 'users/' + partner.uid + '/room'), id);
-    enterRoom(id);
-  } else {
-    onDisconnect(wref).remove();
-  }
+    if (partner && state.waiting) {
+      state.waiting = false; clearInterval(waitTimer);
+      const roomRef = push(ref(db, 'rooms'));
+      const id = roomRef.key;
+      await set(roomRef, { members: { [state.uid]: me(), [partner.uid]: partner }, createdAt: serverTimestamp() });
+      await set(ref(db, 'users/' + partner.uid + '/room'), id);
+      enterRoom(id);
+    }
+  } catch (e) { console.warn(e); }
+  busy = false;
 }
 async function cancelWaiting(){
-  state.waiting = false; clearTimeout(waitTimer);
-  await runTransaction(ref(db, 'waiting/' + queues()[0]), (cur) => (cur && cur.uid === state.uid) ? null : cur);
+  state.waiting = false; clearInterval(waitTimer);
+  await runTransaction(ref(db, 'waiting/' + queues()[0]), (cur) => (cur && cur.uid === state.uid) ? null : undefined);
 }
 
 // チャット
 let msgRef = null, endRef = null;
 async function enterRoom(id){
-  state.waiting = false; clearTimeout(waitTimer);
+  state.waiting = false; clearInterval(waitTimer);
+  runTransaction(ref(db, 'waiting/' + queues()[0]), (cur) => (cur && cur.uid === state.uid) ? null : undefined);
   state.room = id;
   const snap = await get(ref(db, 'rooms/' + id + '/members'));
   const members = snap.val() || {};
