@@ -82,6 +82,7 @@ dialog .row .danger{background:#b4446a;color:#fff;border-color:#b4446a}
 <!-- トップ -->
 <section class="screen on" id="s-top">
 <div class="scroll">
+  <div id="busy" hidden style="padding:12px 14px;border-radius:12px;background:#fbe1e8;font-size:13px;line-height:1.6">ただいま混み合っています。少し時間をおいて、ページを再読み込みしてお試しください。</div>
   <div>
     <h1>子どもが寝たあと、<br>だれかとちょっと話そう。</h1>
     <p class="sub">登録なし・匿名。ママ同士で1対1のおしゃべり。</p>
@@ -90,6 +91,15 @@ dialog .row .danger{background:#b4446a;color:#fff;border-color:#b4446a}
     <div class="label">プロフィール <span>（すべて任意）</span></div>
     <label for="nick" style="font-size:12px;display:block;margin-bottom:6px">ニックネーム</label>
     <input id="nick" class="field" maxlength="12" placeholder="例：ゆずママ">
+  </div>
+  <div>
+    <label class="label" for="byear" style="display:block">ママの生まれ年</label>
+    <select id="byear" class="field"></select>
+    <label style="display:flex;align-items:center;gap:10px;margin-top:10px;min-height:44px;font-size:14px">
+      <input type="checkbox" id="sameage" style="width:22px;height:22px;accent-color:#b4446a">
+      同い年のママを優先してさがす
+    </label>
+    <p class="note" style="margin-top:2px">同い年のママが20秒見つからないときは、ほかのママとつながります。</p>
   </div>
   <div>
     <div class="label">子どもの年齢</div>
@@ -147,7 +157,7 @@ dialog .row .danger{background:#b4446a;color:#fff;border-color:#b4446a}
     <h2>利用規約（要約）</h2>
     <p>・子育て中の方どうしが匿名で話す場所です。18歳未満の方は利用できません。<br>・嫌がらせ、性的な内容、出会い目的、勧誘・宣伝は禁止です。<br>・本名、住所、園・学校名、SNSなど個人が分かる情報を書いたり聞き出したりしないでください。<br>・子どもの顔など個人が分かる画像は送れません。<br>・禁止事項や通報があった場合、利用を制限することがあります。<br>・相手が画面を保存できる場合があります。<br>・利用者どうしのトラブルについて、運営者は責任を負いません。</p>
     <h2>プライバシーポリシー（要約）</h2>
-    <p>・入力したニックネーム・子どもの年齢・テーマは相手に表示されます。<br>・会話のテキストは、通報への対応と安全のため一定期間保存することがあります。<br>・入力内容はお使いのブラウザに保存されます。<br>・応援はOFUSEを通じて行われます。</p>
+    <p>・入力したニックネーム・ママの生まれ年・子どもの年齢・テーマは相手に表示されます。<br>・会話のテキストは、通報への対応と安全のため一定期間保存することがあります。<br>・入力内容はお使いのブラウザに保存されます。<br>・応援はOFUSEを通じて行われます。</p>
     <p>お問い合わせ：［準備中］</p>
   </div>
   <div class="row"><button id="terms-close">閉じる</button></div>
@@ -168,6 +178,8 @@ const firebaseConfig = {
   appId: "1:205296107064:web:00b0c109976364f857b0cd"
 };
 const app = initializeApp(firebaseConfig);
+// 通報メール用（Google Apps Script のウェブアプリURL）
+const REPORT_URL = 'GAS_URL_HERE';
 const auth = getAuth(app);
 const db = getDatabase(app);
 
@@ -176,7 +188,7 @@ const THEMES = [['nekashi','寝かしつけ'],['guchi','グチ・モヤモヤ'],
 const $ = (id) => document.getElementById(id);
 const store = { get(k,d){ try{ return JSON.parse(localStorage.getItem(k)) ?? d }catch{ return d } }, set(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)) }catch{} } };
 
-const state = { age: store.get('age','any'), theme: store.get('theme','free'), guchi: false, uid: null, room: null, partner: null };
+const state = { byear: store.get('byear',''), sameAge: store.get('sameAge', false), age: store.get('age','any'), theme: store.get('theme','free'), guchi: false, uid: null, room: null, partner: null };
 const blocked = new Set(store.get('blocked', []));
 $('nick').value = store.get('nick','');
 
@@ -190,14 +202,30 @@ function chips(el, list, key){
     el.appendChild(b);
   });
 }
-chips($('ages'), AGES, 'age'); chips($('themes'), THEMES, 'theme');
+chips($('ages'), AGES, 'age');
+{
+  const sel = $('byear'); const y0 = new Date().getFullYear();
+  sel.add(new Option('ひみつ', ''));
+  for (let y = y0 - 18; y >= y0 - 60; y--) sel.add(new Option(y + '年生まれ', String(y)));
+  sel.value = state.byear;
+  const paint = () => { $('sameage').disabled = !state.byear; if (!state.byear) $('sameage').checked = false; state.sameAge = $('sameage').checked; store.set('sameAge', state.sameAge); };
+  $('sameage').checked = state.sameAge;
+  sel.onchange = () => { state.byear = sel.value; store.set('byear', state.byear); if (state.byear) $('sameage').checked = true; paint(); };
+  $('sameage').onchange = paint;
+  paint();
+} chips($('themes'), THEMES, 'theme');
 $('open-terms').onclick = (e) => { e.preventDefault(); $('d-terms').showModal(); };
 $('terms-close').onclick = () => $('d-terms').close();
 
 function show(name){ document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === 's-' + name)); }
 const label = (list, id) => (list.find(x => x[0]===id) || ['',''])[1];
-const me = () => ({ uid: state.uid, nick: ($('nick').value.trim() || 'ななしママ').slice(0,12), age: state.age, theme: state.theme, guchi: state.guchi, role: state.guchi ? state.role : 'normal' });
-const queues = () => !state.guchi ? ['normal','normal'] : (state.role === 'listen' ? ['listen','talk'] : ['talk','listen']);
+const me = () => ({ uid: state.uid, nick: ($('nick').value.trim() || 'ななしママ').slice(0,12), byear: state.byear, age: state.age, theme: state.theme, guchi: state.guchi, role: state.guchi ? state.role : 'normal' });
+let matchStart = 0, lastQ = null;
+const SAME_AGE_WAIT = 20000;
+const queues = () => {
+  if (state.sameAge && state.byear && Date.now() - matchStart < SAME_AGE_WAIT) return ['y' + state.byear, 'y' + state.byear];
+  return ['normal','normal'];
+};
 const fresh = (c) => c && c.uid && c.uid !== state.uid && Date.now() - (c.at || 0) < 120000;
 
 // サインイン＆オンライン人数
@@ -206,7 +234,11 @@ onAuthStateChanged(auth, (u) => {
   state.uid = u.uid;
   const p = ref(db, 'presence/' + u.uid);
   set(p, true); onDisconnect(p).remove();
-  onValue(ref(db, 'presence'), (s) => { $('online').textContent = s.size || 1; });
+  const countNow = () => get(ref(db, 'presence')).then(s => { $('online').textContent = s.size || 1; }).catch(() => {});
+  countNow(); setInterval(countNow, 60000);
+  let everConnected = false;
+  onValue(ref(db, '.info/connected'), (s) => { if (s.val()) { everConnected = true; $('busy').hidden = true; } });
+  setTimeout(() => { if (!everConnected) { $('busy').hidden = false; $('start').disabled = true; $('start').textContent = '混み合っています'; } }, 10000);
   onValue(ref(db, 'users/' + u.uid + '/room'), (s) => { const r = s.val(); if (r && r !== state.room && state.waiting) enterRoom(r); });
   $('start').disabled = false; $('start').textContent = '利用規約に同意してはじめる';
 });
@@ -224,7 +256,8 @@ async function startMatching(){
   await leaveRoom(false);
   state.waiting = true;
   show('wait');
-  $('wait-sub').textContent = `${label(AGES, state.age)}・${label(THEMES, state.theme)}`;
+  matchStart = Date.now(); lastQ = null;
+  $('wait-sub').textContent = (state.sameAge && state.byear ? `${state.byear}年生まれのママを優先中・` : '') + `${label(AGES, state.age)}・${label(THEMES, state.theme)}`;
   await set(ref(db, 'users/' + state.uid + '/room'), null);
   clearInterval(waitTimer);
   waitTimer = setInterval(tryMatch, 5000);
@@ -235,6 +268,11 @@ async function tryMatch(){
   busy = true;
   try {
     const [myQ, targetQ] = queues();
+    if (lastQ && lastQ !== myQ) {
+      await runTransaction(ref(db, 'waiting/' + lastQ), (cur) => (!cur || cur.uid === state.uid) ? null : undefined);
+      $('wait-sub').textContent = `ほかのママもさがしています・${label(THEMES, state.theme)}`;
+    }
+    lastQ = myQ;
     const myRef = ref(db, 'waiting/' + myQ);
     let partner = null;
     if (myQ === targetQ) {
@@ -270,14 +308,14 @@ async function tryMatch(){
 }
 async function cancelWaiting(){
   state.waiting = false; clearInterval(waitTimer);
-  await runTransaction(ref(db, 'waiting/' + queues()[0]), (cur) => (!cur || cur.uid === state.uid) ? null : undefined);
+  if (lastQ) await runTransaction(ref(db, 'waiting/' + lastQ), (cur) => (!cur || cur.uid === state.uid) ? null : undefined);
 }
 
 // チャット
 let msgRef = null, endRef = null;
 async function enterRoom(id){
   state.waiting = false; clearInterval(waitTimer);
-  runTransaction(ref(db, 'waiting/' + queues()[0]), (cur) => (!cur || cur.uid === state.uid) ? null : undefined);
+  if (lastQ) runTransaction(ref(db, 'waiting/' + lastQ), (cur) => (!cur || cur.uid === state.uid) ? null : undefined);
   state.room = id;
   const snap = await get(ref(db, 'rooms/' + id + '/members'));
   const members = snap.val() || {};
@@ -285,13 +323,15 @@ async function enterRoom(id){
   state.partner = p;
   $('partner').innerHTML = '';
   const b = document.createElement('b'); b.textContent = p.nick || 'ななしママ';
-  $('partner').append(b, document.createTextNode('・' + label(AGES, p.age) + 'ママ'));
+  const ma = p.byear ? p.byear + '年生まれ・' : '';
+  $('partner').append(b, document.createTextNode('（' + ma + '子ども ' + label(AGES, p.age) + '）'));
   const az = $('aizuchi'); az.innerHTML = '';
   ['うんうん','わかる…','それはつらいね','がんばってるね','もっと聞かせて','えらすぎる'].forEach(t => {
     const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = t;
     btn.onclick = () => sendText(t); az.appendChild(btn);
   });
   $('msgs').innerHTML = '';
+  if (p.byear && p.byear === state.byear) sys(`同い年のママです！（${p.byear}年生まれ）`);
   sys(`「${label(THEMES, p.theme)}」の話をしたい方とつながりました。やさしい言葉でおしゃべりしましょう`);
   show('chat');
   msgRef = ref(db, 'rooms/' + id + '/messages');
@@ -336,6 +376,10 @@ $('report-yes').onclick = async () => {
   if (state.partner && state.partner.uid) {
     blocked.add(state.partner.uid); store.set('blocked', [...blocked]);
     await push(ref(db, 'reports'), { room: state.room, from: state.uid, target: state.partner.uid, at: serverTimestamp() });
+    const messages = [...$('msgs').querySelectorAll('.m')].slice(-20).map(el => ({ mine: el.classList.contains('me'), text: el.textContent }));
+    if (REPORT_URL.startsWith('https://')) {
+      fetch(REPORT_URL, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ room: state.room, target: state.partner.uid, nick: state.partner.nick, messages }) }).catch(() => {});
+    }
   }
   await leaveRoom(false);
   sys('通報しました。この相手とは今後つながりません');
