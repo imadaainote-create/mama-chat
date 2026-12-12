@@ -99,15 +99,6 @@ dialog .row .danger{background:#b4446a;color:#fff;border-color:#b4446a}
     <div class="label">話したいテーマ</div>
     <div class="chips" id="themes"></div>
   </div>
-  <button class="toggle" id="guchi" type="button" aria-pressed="false">
-    <span><b>グチ聞き専用モード</b><small>アドバイスなし。ただ聞いてもらう約束</small></span>
-    <span class="sw"><i></i></span>
-  </button>
-  <div id="role-box" hidden>
-    <div class="label">どちらで参加しますか？</div>
-    <div class="chips" id="roles"></div>
-    <p class="note" id="role-note" style="margin-top:8px"></p>
-  </div>
   <p class="note">入力した項目は相手に表示されます。勧誘・宣伝・出会い目的、個人が分かる情報（本名・園や学校名・SNSなど）のやりとりは禁止です。<br>「利用規約に同意してはじめる」を押すと、<a href="#" id="open-terms">利用規約とプライバシーポリシー</a>に同意したものとします。</p>
   <a class="btn2" href="https://ofuse.me/imadaai" target="_blank" rel="noopener">
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#b4446a" stroke-width="2" stroke-linecap="round"><path d="M4 9h12v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V9zM16 11h2a2 2 0 0 1 0 4h-2M8 3v3M12 3v3"/></svg>
@@ -129,10 +120,9 @@ dialog .row .danger{background:#b4446a;color:#fff;border-color:#b4446a}
 
 <!-- チャット -->
 <section class="screen" id="s-chat">
-  <div class="bar"><div id="partner"></div><span class="tag" id="guchi-tag" hidden>グチ聞きモード</span></div>
-  <div class="promise" id="promise" hidden></div>
+  <div class="bar"><div id="partner"></div></div>
   <div class="msgs" id="msgs" aria-live="polite"></div>
-  <div class="aizuchi" id="aizuchi" hidden></div>
+  <div class="aizuchi" id="aizuchi"></div>
   <form class="input" id="form">
     <label for="text" class="sr">メッセージ</label>
     <input id="text" maxlength="500" autocomplete="off" placeholder="メッセージを入力">
@@ -186,7 +176,7 @@ const THEMES = [['nekashi','寝かしつけ'],['guchi','グチ・モヤモヤ'],
 const $ = (id) => document.getElementById(id);
 const store = { get(k,d){ try{ return JSON.parse(localStorage.getItem(k)) ?? d }catch{ return d } }, set(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)) }catch{} } };
 
-const state = { age: store.get('age','any'), theme: store.get('theme','free'), guchi: store.get('guchi', false), uid: null, room: null, partner: null };
+const state = { age: store.get('age','any'), theme: store.get('theme','free'), guchi: false, uid: null, room: null, partner: null };
 const blocked = new Set(store.get('blocked', []));
 $('nick').value = store.get('nick','');
 
@@ -201,19 +191,6 @@ function chips(el, list, key){
   });
 }
 chips($('ages'), AGES, 'age'); chips($('themes'), THEMES, 'theme');
-const ROLES = [['talk','聞いてほしい（話す側）'],['listen','聞く側になる']];
-state.role = store.get('role','talk');
-function paintGuchi(){
-  $('guchi').classList.toggle('on', state.guchi); $('guchi').setAttribute('aria-pressed', state.guchi);
-  $('role-box').hidden = !state.guchi;
-  $('role-note').textContent = state.role === 'listen'
-    ? '話したい人とつながります。アドバイスや否定はせず、うなずいて聞く約束です。'
-    : '聞く側を選んだ人とつながります。聞く側がいないときは少し待つことがあります。';
-}
-chips($('roles'), ROLES, 'role');
-$('roles').addEventListener('click', () => setTimeout(paintGuchi));
-paintGuchi();
-$('guchi').onclick = () => { state.guchi = !state.guchi; store.set('guchi', state.guchi); paintGuchi(); };
 $('open-terms').onclick = (e) => { e.preventDefault(); $('d-terms').showModal(); };
 $('terms-close').onclick = () => $('d-terms').close();
 
@@ -247,7 +224,7 @@ async function startMatching(){
   await leaveRoom(false);
   state.waiting = true;
   show('wait');
-  $('wait-sub').textContent = `${label(AGES, state.age)}・${state.guchi ? (state.role === 'listen' ? 'グチ聞き（聞く側）' : 'グチ聞き（話す側）') : label(THEMES, state.theme)}`;
+  $('wait-sub').textContent = `${label(AGES, state.age)}・${label(THEMES, state.theme)}`;
   await set(ref(db, 'users/' + state.uid + '/room'), null);
   clearInterval(waitTimer);
   waitTimer = setInterval(tryMatch, 5000);
@@ -269,9 +246,10 @@ async function tryMatch(){
       });
     } else {
       // まず自分の札を下げてから、反対側の人を探す（二重につながらないように）
-      await runTransaction(myRef, (cur) => (cur && cur.uid === state.uid) ? null : undefined);
+      await runTransaction(myRef, (cur) => (!cur || cur.uid === state.uid) ? null : undefined);
       await runTransaction(ref(db, 'waiting/' + targetQ), (cur) => {
         partner = null;
+        if (!cur) return null; // 手元に情報がなくてもサーバーに確認しにいく
         if (alive(cur) && !blocked.has(cur.uid)) { partner = cur; return null; }
         return;
       });
@@ -292,38 +270,29 @@ async function tryMatch(){
 }
 async function cancelWaiting(){
   state.waiting = false; clearInterval(waitTimer);
-  await runTransaction(ref(db, 'waiting/' + queues()[0]), (cur) => (cur && cur.uid === state.uid) ? null : undefined);
+  await runTransaction(ref(db, 'waiting/' + queues()[0]), (cur) => (!cur || cur.uid === state.uid) ? null : undefined);
 }
 
 // チャット
 let msgRef = null, endRef = null;
 async function enterRoom(id){
   state.waiting = false; clearInterval(waitTimer);
-  runTransaction(ref(db, 'waiting/' + queues()[0]), (cur) => (cur && cur.uid === state.uid) ? null : undefined);
+  runTransaction(ref(db, 'waiting/' + queues()[0]), (cur) => (!cur || cur.uid === state.uid) ? null : undefined);
   state.room = id;
   const snap = await get(ref(db, 'rooms/' + id + '/members'));
   const members = snap.val() || {};
   const p = Object.values(members).find(m => m.uid !== state.uid) || {};
   state.partner = p;
-  const g = state.guchi && p.guchi;
-  const listener = g && state.role === 'listen';
   $('partner').innerHTML = '';
   const b = document.createElement('b'); b.textContent = p.nick || 'ななしママ';
   $('partner').append(b, document.createTextNode('・' + label(AGES, p.age) + 'ママ'));
-  $('guchi-tag').hidden = !g;
-  $('guchi-tag').textContent = listener ? 'あなたは聞く側' : 'グチ聞きモード';
-  $('promise').hidden = !g;
-  $('promise').textContent = listener
-    ? '聞く側のお約束：アドバイス・否定・自分の話はひかえめに。「うんうん」「わかる」とうなずいて聞いてあげてください。'
-    : '今日は聞いてもらう日。うまく話そうとしなくて大丈夫。思ったことをそのまま書いてね。';
-  const az = $('aizuchi');
-  az.hidden = !listener; az.innerHTML = '';
-  if (listener) ['うんうん','わかる…','それはつらいね','がんばってるね','もっと聞かせて','えらすぎる'].forEach(t => {
+  const az = $('aizuchi'); az.innerHTML = '';
+  ['うんうん','わかる…','それはつらいね','がんばってるね','もっと聞かせて','えらすぎる'].forEach(t => {
     const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = t;
     btn.onclick = () => sendText(t); az.appendChild(btn);
   });
   $('msgs').innerHTML = '';
-  sys(`${g ? 'グチ聞きモード' : '「' + label(THEMES, p.theme) + '」'}でつながりました。やさしい言葉でおしゃべりしましょう`);
+  sys(`「${label(THEMES, p.theme)}」の話をしたい方とつながりました。やさしい言葉でおしゃべりしましょう`);
   show('chat');
   msgRef = ref(db, 'rooms/' + id + '/messages');
   onChildAdded(msgRef, (s) => { const m = s.val(); bubble(m.text, m.uid === state.uid); });
